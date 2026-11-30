@@ -1104,7 +1104,11 @@ class HDF5Handler(StorageHandler.StorageHandler):
             if data is self.__get_data_handle():
                 data_files_logger.debug("data written through its handle: %s, file type HDF5", self.__current_file_path)
             else:
-                self.__dataset[:] = data
+                # another item's data handle may hold more than memory does, so it is copied in parts.
+                if isinstance(data, DataHandle.DataHandle):
+                    DataHandle.copy_data(self.__dataset, data)
+                else:
+                    self.__dataset[:] = data
                 self._write_count += 1
                 data_files_logger.debug("data written: %s, file type HDF5, shape %s, dtype %s", self.__current_file_path, data.shape, data.dtype)
             self.__file.fp.flush()
@@ -1153,7 +1157,10 @@ class HDF5Handler(StorageHandler.StorageHandler):
             chunks = get_write_chunk_shape_for_data(data_shape, data_dtype, data_descriptor)
             dataset = pending_file.fp.require_dataset("data", shape=data_shape, dtype=data_dtype, fillvalue=0, chunks=chunks)
             if data is not None:
-                dataset[:] = data
+                if isinstance(data, DataHandle.DataHandle):
+                    DataHandle.copy_data(dataset, data)
+                else:
+                    dataset[:] = data
                 self._write_count += 1
             dataset.attrs["properties"] = json_properties
             pending_file.fp.flush()

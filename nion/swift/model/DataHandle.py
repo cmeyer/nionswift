@@ -177,3 +177,34 @@ class DataHandleAsTypeView:
 
     def __array__(self, dtype: numpy.typing.DTypeLike | None = None, /, copy: bool | None = None) -> _NDArray:
         return self.__data_handle.__array__(dtype if dtype is not None else self.__dtype, copy=copy)
+
+
+# the most bytes which copy_data reads into memory at a time.
+COPY_PART_BYTES = 64 * 1024 * 1024
+
+
+def copy_data(destination: typing.Any, source: typing.Any, *, part_bytes: int = COPY_PART_BYTES) -> None:
+    """Copy source into destination, which has the same shape, reading at most part_bytes of source at a time.
+
+    Source and destination are anything which numpy or h5py index and assign by index, such as a data handle, an h5py
+    dataset or a numpy array, so that data larger than memory copies from one file to another.
+    """
+    # the source and destination have no type information, as an h5py dataset has none.
+    _copy_data_parts(destination, source, (), tuple(source.shape), numpy.dtype(source.dtype).itemsize, part_bytes)
+
+
+# copy the block of source which index selects, whose shape is shape: whole if it fits in part_bytes, and otherwise in
+# runs along its first axis which fit, or index by index along that axis when even one index doesn't fit.
+def _copy_data_parts(destination: typing.Any, source: typing.Any, index: tuple[int, ...], shape: tuple[int, ...], itemsize: int, part_bytes: int) -> None:
+    if not shape or int(numpy.prod(shape, dtype=numpy.int64)) * itemsize <= part_bytes:
+        destination[index] = source[index]
+        return
+    index_bytes = int(numpy.prod(shape[1:], dtype=numpy.int64)) * itemsize
+    if index_bytes <= part_bytes:
+        run = max(1, part_bytes // max(1, index_bytes))
+        for start in range(0, shape[0], run):
+            key = index + (slice(start, min(start + run, shape[0])),)
+            destination[key] = source[key]
+    else:
+        for i in range(shape[0]):
+            _copy_data_parts(destination, source, index + (i,), shape[1:], itemsize, part_bytes)
