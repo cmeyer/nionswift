@@ -834,6 +834,21 @@ class TestDocumentControllerClass(unittest.TestCase):
             document_controller.delete_display_items([display_item_a])
             self.assertEqual([display_item_b], list(document_controller.selected_display_items))
 
+    def test_deleting_from_display_panel_keeps_data_panel_selection(self) -> None:
+        with TestContext.create_memory_context() as test_context:
+            document_controller = test_context.create_document_controller()
+            document_model = document_controller.document_model
+            for _ in range(3):
+                document_model.append_data_item(DataItem.DataItem(numpy.zeros((8, 8))))
+            display_item_a, display_item_b, display_item_c = document_model.display_items
+            document_controller.select_display_items_in_data_panel([display_item_b, display_item_c])
+            display_panel = document_controller.selected_display_panel
+            assert display_panel
+            display_panel.set_display_panel_display_item(display_item_a)
+            document_controller.delete_display_items([display_item_a])
+            document_controller.data_panel_focused()
+            self.assertEqual({display_item_b, display_item_c}, set(document_controller.selected_display_items))
+
     def test_selected_displays_items_are_correct_after_deleting_secondary_content(self):
         with TestContext.create_memory_context() as test_context:
             document_controller = test_context.create_document_controller()
