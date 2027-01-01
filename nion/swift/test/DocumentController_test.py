@@ -816,6 +816,24 @@ class TestDocumentControllerClass(unittest.TestCase):
             self.assertEqual(None, document_controller.selected_display_item)
             self.assertEqual([], document_controller.selected_display_items)
 
+    def test_deleting_source_keeps_rest_of_selection(self) -> None:
+        with TestContext.create_memory_context() as test_context:
+            document_controller = test_context.create_document_controller()
+            document_model = document_controller.document_model
+            for _ in range(2):
+                document_model.append_data_item(DataItem.DataItem(numpy.zeros((8, 8))))
+            display_item_a, display_item_b = document_model.display_items
+            assert display_item_a.data_item
+            line_profile_data_item = document_model.get_line_profile_new(display_item_a, display_item_a.data_item)
+            assert line_profile_data_item
+            line_profile_display_item = document_model.get_display_item_for_data_item(line_profile_data_item)
+            assert line_profile_display_item
+            document_controller.select_display_items_in_data_panel([display_item_a, display_item_b, line_profile_display_item])
+            document_controller.data_panel_focused()
+            # deleting the source also deletes its line profile.
+            document_controller.delete_display_items([display_item_a])
+            self.assertEqual([display_item_b], list(document_controller.selected_display_items))
+
     def test_selected_displays_items_are_correct_after_deleting_secondary_content(self):
         with TestContext.create_memory_context() as test_context:
             document_controller = test_context.create_document_controller()
