@@ -1983,14 +1983,14 @@ class DocumentController(Window.Window):
             document_model = self.__document_controller.document_model
             display_items = [document_model.display_items[index] for index in self.__display_item_indexes]
             # a single transaction writes the project once rather than once per removed item.
+            # the data panel's selection drops each removed display item when the filtered display items model removes it.
             with document_model.transaction_context():
                 for display_item in display_items:
                     if display_item in document_model.display_items:
-                        selected_display_items = list(self.__document_controller.selected_display_items)
-                        if display_item in selected_display_items:
-                            selected_display_items.remove(display_item)
                         self.__undelete_logs.append(document_model.remove_display_item_with_log(display_item))
-                        self.__document_controller.select_display_items_in_data_panel(selected_display_items)
+            # scroll the data panel to the display items which stay selected.
+            data_panel = typing.cast(DataPanel.DataPanel, self.__document_controller.find_dock_panel("data-panel"))
+            data_panel.make_selection_visible()
 
         def _get_modified_state(self) -> typing.Any:
             return self.__document_controller.document_model.modified_state
