@@ -834,6 +834,36 @@ class TestDocumentControllerClass(unittest.TestCase):
             document_controller.delete_display_items([display_item_a])
             self.assertEqual([display_item_b], list(document_controller.selected_display_items))
 
+    def test_deleting_display_items_deletes_data_item_they_share(self) -> None:
+        with TestContext.create_memory_context() as test_context:
+            document_controller = test_context.create_document_controller()
+            document_model = document_controller.document_model
+            for _ in range(2):
+                document_model.append_data_item(DataItem.DataItem(numpy.zeros((8,))))
+            data_item_a = document_model.data_items[0]
+            display_item_a, display_item_b = document_model.display_items
+            display_item_b.append_display_data_channel_for_data_item(data_item_a)
+            document_controller.delete_display_items([display_item_a, display_item_b])
+            self.assertEqual(0, len(document_model.data_items))
+            document_controller.handle_undo()
+            self.assertEqual(2, len(document_model.data_items))
+            self.assertEqual(2, len(document_model.display_items[1].display_data_channels))
+
+    def test_deleting_dependent_then_its_source(self) -> None:
+        with TestContext.create_memory_context() as test_context:
+            document_controller = test_context.create_document_controller()
+            document_model = document_controller.document_model
+            for _ in range(2):
+                document_model.append_data_item(DataItem.DataItem(numpy.zeros((8,))))
+            data_item_source, data_item_dependent = document_model.data_items
+            data_item_dependent.source = data_item_source
+            display_item_source, display_item_dependent = document_model.display_items
+            document_controller.delete_display_items([display_item_dependent, display_item_source])
+            self.assertEqual(0, len(document_model.data_items))
+            document_controller.handle_undo()
+            self.assertEqual(2, len(document_model.data_items))
+            self.assertIs(document_model.data_items[0], document_model.data_items[1].source)
+
     def test_deleting_from_display_panel_keeps_data_panel_selection(self) -> None:
         with TestContext.create_memory_context() as test_context:
             document_controller = test_context.create_document_controller()
