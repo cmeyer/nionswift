@@ -896,6 +896,19 @@ class TestStorageClass(unittest.TestCase):
                 with document_model.ref():
                     self.assertTrue(numpy.array_equal(stored, document_model.data_items[0].data))
 
+    def test_transaction_writes_each_removed_item(self):
+        with create_temp_profile_context() as profile_context:
+            document_model = profile_context.create_document_model(auto_close=False)
+            with document_model.ref():
+                for _ in range(3):
+                    document_model.append_data_item(DataItem.DataItem(numpy.ones((5, 7))))
+                removed_data_item_uuids = [str(data_item.uuid) for data_item in document_model.data_items[:2]]
+                project_path = pathlib.Path(document_model._project.project_storage_system.project_path)
+                with document_model.transaction_context():
+                    for data_item in document_model.data_items[:2]:
+                        document_model.remove_data_item(data_item)
+                self.assertEqual(removed_data_item_uuids, [item["uuid"] for item in json.loads(project_path.read_text())["removed_items"]["items"]])
+
     def test_reading_open_project_keeps_removed_items(self):
         stored = numpy.random.default_rng(65).random((5, 7))
         with create_temp_profile_context() as profile_context:
