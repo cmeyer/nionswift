@@ -1479,11 +1479,11 @@ class DocumentModel(Observable.Observable, ReferenceCounting.ReferenceCounted, D
             self.__document_model = document_model
 
         def __enter__(self) -> DocumentModel.TransactionContextManager:
-            self.__document_model._project.project_storage_system.enter_transaction()
+            self.__document_model._project.enter_transaction()
             return self
 
         def __exit__(self, exception_type: typing.Optional[typing.Type[BaseException]], value: typing.Optional[BaseException], traceback: typing.Optional[types.TracebackType]) -> typing.Optional[bool]:
-            self.__document_model._project.project_storage_system.exit_transaction()
+            self.__document_model._project.exit_transaction()
             return None
 
     def transaction_context(self) -> contextlib.AbstractContextManager[DocumentModel.TransactionContextManager]:
