@@ -1,8 +1,9 @@
 # Time creating many data items, then deleting some and undoing the deletion, with the project in memory or in files.
 #
 # Creating appends one data item at a time, running the document controller's periodic every 50 items, and is timed
-# once. Each round then selects the first display items in the data panel, deletes them, and undoes the deletion; the
-# deletion and the undo are each timed with the periodic which follows them, once per round.
+# once. Each round then selects the first display items in the data panel, gives the data panel focus as a click in it
+# does before a person presses Delete, deletes the display items, and undoes the deletion; the deletion and the undo are
+# each timed with the periodic which follows them, once per round.
 #
 # The standard case is 1000 data items in memory, deleting 100 of them in each of 5 rounds:
 #     python delete_undo.py
@@ -32,7 +33,7 @@ from nion.swift.test import TestContext
 NAME = "delete_undo"
 
 # the revision of the measured work.
-REVISION = 1
+REVISION = 2
 
 # the packages whose versions the report lists.
 PACKAGES = ("nionswift", "nionui", "niondata", "nionutils")
@@ -149,7 +150,10 @@ class DeleteUndo:
         """Return the time in seconds to delete the first display items, which are selected beforehand."""
         display_items = list(self.__document_controller.document_model.display_items[:self.__arguments.delete_items])
         self.__document_controller.select_display_items_in_data_panel(display_items)
+        self.__document_controller.data_panel_focused()
         self.__document_controller.periodic()
+        selected_count = len(self.__document_controller.selected_display_items)
+        assert selected_count == len(display_items), f"the window has {selected_count} of {len(display_items)} display items selected"
         start = time.perf_counter()
         self.__document_controller.delete_display_items(display_items)
         self.__document_controller.periodic()
