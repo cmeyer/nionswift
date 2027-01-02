@@ -953,6 +953,14 @@ class DocumentModel(Observable.Observable, ReferenceCounting.ReferenceCounted, D
     def remove_data_item_with_log(self, data_item: DataItem.DataItem, *, safe: bool = False) -> Changes.UndeleteLog:
         return self.__cascade_delete(data_item, safe=safe)
 
+    def remove_data_items_with_logs(self, data_items: typing.Sequence[DataItem.DataItem], *, safe: bool = False) -> typing.Sequence[Changes.UndeleteLog]:
+        """Remove the data items and the items which depend on them, one data item at a time.
+
+        Skips a data item which the removal of an earlier one removed. Returns the undelete log of each removal, in order
+        of the removals.
+        """
+        return self.__cascade_delete_items(data_items, safe=safe)
+
     def restore_data_item(self, data_item_uuid: uuid.UUID, before_index: int | None = None) -> typing.Optional[DataItem.DataItem]:
         # restore the data item from the trash, inserting it at before_index or appending it if before_index is None.
         return self._project.restore_data_item(data_item_uuid, before_index)
@@ -995,6 +1003,14 @@ class DocumentModel(Observable.Observable, ReferenceCounting.ReferenceCounted, D
 
     def remove_display_item_with_log(self, display_item: DisplayItem.DisplayItem) -> Changes.UndeleteLog:
         return self.__cascade_delete(display_item)
+
+    def remove_display_items_with_logs(self, display_items: typing.Sequence[DisplayItem.DisplayItem]) -> typing.Sequence[Changes.UndeleteLog]:
+        """Remove the display items and the items which depend on them, one display item at a time.
+
+        Skips a display item which the removal of an earlier one removed. Returns the undelete log of each removal, in
+        order of the removals.
+        """
+        return self.__cascade_delete_items(display_items)
 
     def __handle_display_item_inserted(self, display_item: DisplayItem.DisplayItem, before_index: int) -> None:
         assert display_item is not None
@@ -1069,30 +1085,47 @@ class DocumentModel(Observable.Observable, ReferenceCounting.ReferenceCounted, D
                 self._project.mapped_items = mapped_items
         return r_var
 
-    def __build_source_dependents(self) -> typing.Mapping[Persistence.PersistentObject, typing.Sequence[Persistence.PersistentObject]]:
-        """Return a map from each item to the data items, graphics, connections, and data structures which it sources.
+    class SourceDependents:
+        """The data items, graphics, connections, and data structures which each item of a document model sources.
 
-        Building this once per cascade avoids scanning every item in the project for each item being deleted. The
-        dependents of each source are ordered data items, graphics, connections, then data structures, each in project
-        order, which is the order the cascade visits them.
+        Building this once for a removal of several items, whose cascade deletes share it, avoids scanning every item in
+        the project for each item being deleted. The dependents of each source are ordered data items, graphics,
+        connections, then data structures, each in project order, which is the order the cascade visits them.
         """
-        source_dependents: dict[Persistence.PersistentObject, list[Persistence.PersistentObject]] = dict()
-        for data_item in self.data_items:
-            if data_item_source := data_item.source:
-                source_dependents.setdefault(data_item_source, list()).append(data_item)
-        for display_item in self.display_items:
-            for graphic in display_item.graphics:
-                if graphic_source := graphic.source:
-                    source_dependents.setdefault(graphic_source, list()).append(graphic)
-        for connection in self.connections:
-            if connection_parent := connection.parent:
-                source_dependents.setdefault(connection_parent, list()).append(connection)
-        for data_structure in self.data_structures:
-            if data_structure_source := data_structure.source:
-                source_dependents.setdefault(data_structure_source, list()).append(data_structure)
-        return source_dependents
 
-    def __build_cascade(self, item: Persistence.PersistentObject, items: typing.List[Persistence.PersistentObject], dependencies: typing.List[typing.Tuple[Persistence.PersistentObject, Persistence.PersistentObject]], source_dependents: typing.Mapping[Persistence.PersistentObject, typing.Sequence[Persistence.PersistentObject]]) -> None:
+        def __init__(self, document_model: DocumentModel) -> None:
+            self.__dependents: dict[Persistence.PersistentObject, list[Persistence.PersistentObject]] = dict()
+            self.__sources: dict[Persistence.PersistentObject, Persistence.PersistentObject] = dict()
+            for data_item in document_model.data_items:
+                if data_item_source := data_item.source:
+                    self.__add(data_item_source, data_item)
+            for display_item in document_model.display_items:
+                for graphic in display_item.graphics:
+                    if graphic_source := graphic.source:
+                        self.__add(graphic_source, graphic)
+            for connection in document_model.connections:
+                if connection_parent := connection.parent:
+                    self.__add(connection_parent, connection)
+            for data_structure in document_model.data_structures:
+                if data_structure_source := data_structure.source:
+                    self.__add(data_structure_source, data_structure)
+
+        def __add(self, source: Persistence.PersistentObject, dependent: Persistence.PersistentObject) -> None:
+            self.__dependents.setdefault(source, list()).append(dependent)
+            self.__sources[dependent] = source
+
+        def get_dependents(self, item: Persistence.PersistentObject) -> typing.Sequence[Persistence.PersistentObject]:
+            """Return the items which the item sources."""
+            return self.__dependents.get(item, list())
+
+        def remove_items(self, items: typing.Iterable[Persistence.PersistentObject]) -> None:
+            """Remove the items which a cascade deleted, as sources and as dependents, so that a later cascade doesn't visit them."""
+            for item in items:
+                self.__dependents.pop(item, None)
+                if (source := self.__sources.pop(item, None)) is not None and (dependents := self.__dependents.get(source)) is not None:
+                    dependents.remove(item)
+
+    def __build_cascade(self, item: Persistence.PersistentObject, items: typing.List[Persistence.PersistentObject], dependencies: typing.List[typing.Tuple[Persistence.PersistentObject, Persistence.PersistentObject]], source_dependents: DocumentModel.SourceDependents) -> None:
         # build a list of items to delete using item as the base. put the leafs at the end of the list.
         # store associated dependencies in the form source -> target into dependencies.
         # print(f"build {item}")
@@ -1176,7 +1209,7 @@ class DocumentModel(Observable.Observable, ReferenceCounting.ReferenceCounted, D
             #         dependencies.append((item, target))
             #     self.__build_cascade(target, items, dependencies)
             # data items, graphics, connections, and data structures whose source is the item are deleted
-            for source_dependent in source_dependents.get(item, list()):
+            for source_dependent in source_dependents.get_dependents(item):
                 if (item, source_dependent) not in dependencies:
                     dependencies.append((item, source_dependent))
                 self.__build_cascade(source_dependent, items, dependencies, source_dependents)
@@ -1193,9 +1226,20 @@ class DocumentModel(Observable.Observable, ReferenceCounting.ReferenceCounted, D
 
     def __cascade_delete(self, master_item: Persistence.PersistentObject, safe: bool = False) -> Changes.UndeleteLog:
         with self.transaction_context():
-            return self.__cascade_delete_inner(master_item, safe=safe)
+            return self.__cascade_delete_inner(master_item, DocumentModel.SourceDependents(self), safe=safe)
 
-    def __cascade_delete_inner(self, master_item: Persistence.PersistentObject, safe: bool = False) -> Changes.UndeleteLog:
+    def __cascade_delete_items(self, master_items: typing.Sequence[Persistence.PersistentObject], safe: bool = False) -> typing.Sequence[Changes.UndeleteLog]:
+        # deleting an item clears its container, so an item which an earlier cascade deleted has none. the cascades share
+        # the source dependents, which each cascade keeps current.
+        undelete_logs = list()
+        with self.transaction_context():
+            source_dependents = DocumentModel.SourceDependents(self)
+            for master_item in master_items:
+                if master_item.container is not None:
+                    undelete_logs.append(self.__cascade_delete_inner(master_item, source_dependents, safe=safe))
+        return undelete_logs
+
+    def __cascade_delete_inner(self, master_item: Persistence.PersistentObject, source_dependents: DocumentModel.SourceDependents, safe: bool = False) -> Changes.UndeleteLog:
         """Cascade delete an item.
 
         Returns an undelete log that can be used to undo the cascade deletion.
@@ -1222,7 +1266,6 @@ class DocumentModel(Observable.Observable, ReferenceCounting.ReferenceCounted, D
         try:
             items: typing.List[Persistence.PersistentObject] = list()
             dependencies: typing.List[typing.Tuple[Persistence.PersistentObject, Persistence.PersistentObject]] = list()
-            source_dependents = self.__build_source_dependents()
             self.__build_cascade(master_item, items, dependencies, source_dependents)
             cascaded = True
             while cascaded:
@@ -1299,6 +1342,7 @@ class DocumentModel(Observable.Observable, ReferenceCounting.ReferenceCounted, D
                 elif container and isinstance(item, DisplayItem.DisplayLayer):
                     undelete_log.append(UndeleteItem(DisplayLayersController(self), item))
                     container.remove_item("display_layers", item)
+            source_dependents.remove_items(items)
         except Exception as e:
             import sys, traceback
             traceback.print_exc()

@@ -1451,11 +1451,7 @@ class DocumentController(Window.Window):
                 if display_item in data_group.display_items:
                     data_group.remove_display_item(display_item)
             display_items = [document_model.display_items[index] for index in self.__display_item_indexes]
-            # a single transaction writes the project once rather than once per removed item.
-            with document_model.transaction_context():
-                for display_item in display_items:
-                    if display_item in document_model.display_items:
-                        self.__undelete_logs.append(document_model.remove_display_item_with_log(display_item))
+            self.__undelete_logs.extend(document_model.remove_display_items_with_logs(display_items))
 
         def _redo(self) -> None:
             data_group = self.__data_group_proxy.item
@@ -1982,12 +1978,8 @@ class DocumentController(Window.Window):
         def _perform(self) -> None:
             document_model = self.__document_controller.document_model
             display_items = [document_model.display_items[index] for index in self.__display_item_indexes]
-            # a single transaction writes the project once rather than once per removed item.
             # the data panel's selection drops each removed display item when the filtered display items model removes it.
-            with document_model.transaction_context():
-                for display_item in display_items:
-                    if display_item in document_model.display_items:
-                        self.__undelete_logs.append(document_model.remove_display_item_with_log(display_item))
+            self.__undelete_logs.extend(document_model.remove_display_items_with_logs(display_items))
             # scroll the data panel to the display items which stay selected.
             data_panel = typing.cast(DataPanel.DataPanel, self.__document_controller.find_dock_panel("data-panel"))
             data_panel.make_selection_visible()
@@ -2046,11 +2038,7 @@ class DocumentController(Window.Window):
         def _perform(self) -> None:
             document_model = self.__document_controller.document_model
             data_items = [document_model.data_items[index] for index in self.__data_item_indexes]
-            # a single transaction writes the project once rather than once per removed item.
-            with document_model.transaction_context():
-                for data_item in data_items:
-                    if data_item in document_model.data_items:
-                        self.__undelete_logs.append(document_model.remove_data_item_with_log(data_item, safe=True))
+            self.__undelete_logs.extend(document_model.remove_data_items_with_logs(data_items, safe=True))
 
         def _get_modified_state(self) -> typing.Any:
             return self.__document_controller.document_model.modified_state
@@ -2723,11 +2711,7 @@ class DocumentController(Window.Window):
             self.__new_workspace_layout = workspace_controller.deconstruct()
             document_model = self.__document_controller.document_model
             data_items = [document_model.data_items[index] for index in self.__data_item_indexes]
-            # a single transaction writes the project once rather than once per removed item.
-            with document_model.transaction_context():
-                for data_item in data_items:
-                    if data_item in document_model.data_items:
-                        self.__undelete_logs.append(document_model.remove_data_item_with_log(data_item, safe=True))
+            self.__undelete_logs.extend(document_model.remove_data_items_with_logs(data_items, safe=True))
             assert self.__old_workspace_layout is not None
             workspace_controller.reconstruct(self.__old_workspace_layout)
 
