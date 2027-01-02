@@ -58,37 +58,52 @@ class RemovedItems:
     """
 
     def __init__(self, value: typing.Any) -> None:
-        # typing.Any, since the value is read from JSON. dict and list, since this object changes its own copy.
-        self.__value: dict[str, typing.Any] = copy.deepcopy(value) if isinstance(value, dict) else dict()
-        items = self.__value.get("items")
-        self.__value["items"] = [item for item in items if isinstance(item, dict)] if isinstance(items, list) else list()
+        # the fields of the value other than its items, kept so that writing the removed items writes back the fields
+        # which a later release wrote.
+        # typing.Any, since the value is read from JSON. dict, since this object changes its own copy.
+        self.__fields: dict[str, typing.Any] = copy.deepcopy(value) if isinstance(value, dict) else dict()
+        items = self.__fields.pop("items", None)
+
+        # the items in order, each keyed by its removed data item's uuid, or by an object of its own for an item which
+        # describes no removed data item, so that adding, removing and finding the item of a data item doesn't scan the
+        # items. a later item of the same data item replaces an earlier one.
+        self.__items: dict[uuid.UUID | object, dict[str, typing.Any]] = dict()
+        for item in items if isinstance(items, list) else list():
+            if isinstance(item, dict):
+                data_item = _get_removed_data_item(item)
+                self.__items[data_item.uuid if data_item is not None else object()] = item
 
     @property
     def value(self) -> typing.Mapping[str, typing.Any] | None:
         """Return the value to write under the removed_items key, or None when it holds no items and no other fields."""
         # typing.Any, since the value is written as JSON.
-        if not self.__value["items"] and len(self.__value) == 1:
+        if not self.__items and not self.__fields:
             return None
-        return copy.deepcopy(self.__value)
+        return copy.deepcopy(self.__fields | {"items": list(self.__items.values())})
 
     @property
     def data_items(self) -> typing.Sequence[RemovedDataItem]:
         """Return the removed data items."""
-        return [data_item for data_item in (_get_removed_data_item(item) for item in self.__value["items"]) if data_item is not None]
+        return [data_item for data_item in (_get_removed_data_item(item) for item in self.__items.values()) if data_item is not None]
+
+    def has_data_item(self, data_item_uuid: uuid.UUID) -> bool:
+        """Return whether the removed items include the data item with the uuid."""
+        return data_item_uuid in self.__items
 
     def add_data_item(self, data_item: RemovedDataItem) -> None:
-        """Add a removed data item, in place of any item of the same data item."""
-        self.remove_data_items({data_item.uuid})
+        """Add a removed data item at the end, in place of any item of the same data item."""
         item: dict[str, typing.Any] = {"type": "data_item", "uuid": str(data_item.uuid)}
         if data_item.modified is not None:
             item["modified"] = data_item.modified
         if data_item.until is not None:
             item["until"] = data_item.until
-        self.__value["items"].append(item)
+        self.__items.pop(data_item.uuid, None)
+        self.__items[data_item.uuid] = item
 
     def remove_data_items(self, data_item_uuids: typing.AbstractSet[uuid.UUID]) -> None:
         """Remove the items of the data items."""
-        self.__value["items"] = [item for item in self.__value["items"] if (data_item := _get_removed_data_item(item)) is None or data_item.uuid not in data_item_uuids]
+        for data_item_uuid in data_item_uuids:
+            self.__items.pop(data_item_uuid, None)
 
 
 # the removed data item which the item describes, or None for an item of another type, or one without a valid uuid.
@@ -148,6 +163,11 @@ class Project(Persistence.PersistentObject):
 
         self.__storage_system = storage_system
         self.__storage_system.set_root_item(self)
+
+        # the removed items, read from the removed_items property when first needed and changed in place.
+        self.__removed_items: RemovedItems | None = None
+        self.__removed_items_changed = False
+        self.__transaction_count = 0
 
         self.__cache_factory = cache_factory
         self.__cache = cache_factory.create_cache() if cache_factory else None
@@ -314,6 +334,21 @@ class Project(Persistence.PersistentObject):
     def project_storage_system(self) -> FileStorageSystem.ProjectStorageSystem:
         return self.__storage_system
 
+    def enter_transaction(self) -> None:
+        """Enter a transaction, whose changes the project and its storage write when the outermost transaction exits."""
+        self.__transaction_count += 1
+        self.__storage_system.enter_transaction()
+
+    def exit_transaction(self) -> None:
+        """Exit a transaction, writing its changes if it is the outermost one."""
+        try:
+            self.__transaction_count -= 1
+            # the removed items are written first, so that the storage writes them with the rest of the transaction.
+            if self.__transaction_count == 0 and self.__removed_items_changed:
+                self.__write_removed_items()
+        finally:
+            self.__storage_system.exit_transaction()
+
     def __data_item_inserted(self, name: str, before_index: int, data_item: DataItem.DataItem) -> None:
         self.notify_insert_item("data_items", data_item, before_index)
 
@@ -380,6 +415,8 @@ class Project(Persistence.PersistentObject):
                 removed_items = RemovedItems(properties.get("removed_items"))
                 removed_data_items = {removed_data_item.uuid: removed_data_item for removed_data_item in removed_items.data_items}
                 self._get_persistent_property("removed_items").set_value(properties.get("removed_items"))
+                self.__removed_items = removed_items
+                self.__removed_items_changed = False
                 changed_data_item_uuids = set()
                 for item_d in properties.get("data_items", list()):
                     data_item_uuid = uuid.UUID(item_d["uuid"])
@@ -392,7 +429,7 @@ class Project(Persistence.PersistentObject):
                 if changed_data_item_uuids:
                     removed_items.remove_data_items(changed_data_item_uuids)
                     try:
-                        self.__set_removed_items(removed_items)
+                        self.__removed_items_did_change()
                     except OSError as e:
                         # the index file keeps the items, and the next load takes them out again.
                         logging.getLogger("loader").warning(f"Unable to write the removed items of project {self.uuid} ({e}).")
@@ -518,19 +555,18 @@ class Project(Persistence.PersistentObject):
         assert not self.get_item_by_uuid("data_items", data_item.uuid)
         # a script which reads an ndata export of a removed data item can insert it again. the inserted data item
         # replaces the removed one, so the files of the removed one are deleted.
-        if self.__is_data_item_removed(data_item.uuid):
-            removed_items = RemovedItems(self._get_persistent_property_value("removed_items"))
+        removed_items = self.__get_removed_items()
+        if removed_items.has_data_item(data_item.uuid):
             self.__storage_system.delete_removed_data_files({data_item.uuid})
             removed_items.remove_data_items({data_item.uuid})
-            self.__set_removed_items(removed_items)
+            self.__removed_items_did_change()
         self.insert_item("data_items", before_index, data_item)
         data_item.write_data_if_not_delayed()  # initially write to disk
 
     def remove_data_item(self, data_item: DataItem.DataItem) -> None:
         # the project lists the removed data item.
-        removed_items = RemovedItems(self._get_persistent_property_value("removed_items"))
-        removed_items.add_data_item(RemovedDataItem(data_item.uuid, self.__storage_system.get_storage_property(data_item, "modified"), UNTIL_CLOSE))
-        self.__set_removed_items(removed_items)
+        self.__get_removed_items().add_data_item(RemovedDataItem(data_item.uuid, self.__storage_system.get_storage_property(data_item, "modified"), UNTIL_CLOSE))
+        self.__removed_items_did_change()
         self.remove_item("data_items", data_item)
 
     def restore_data_item(self, data_item_uuid: uuid.UUID, before_index: int | None = None) -> typing.Optional[DataItem.DataItem]:
@@ -545,9 +581,8 @@ class Project(Persistence.PersistentObject):
             self.insert_item("data_items", before_index if before_index is not None else len(self.data_items), data_item)
             assert data_item.container == self
             # the data item leaves the removed items once it is back in the project.
-            removed_items = RemovedItems(self._get_persistent_property_value("removed_items"))
-            removed_items.remove_data_items({data_item.uuid})
-            self.__set_removed_items(removed_items)
+            self.__get_removed_items().remove_data_items({data_item.uuid})
+            self.__removed_items_did_change()
             return data_item
         return None
 
@@ -610,32 +645,37 @@ class Project(Persistence.PersistentObject):
 
     def __delete_removed_data_items(self) -> None:
         # delete the files of the data items whose until is close, and drop the items whose files no longer exist.
-        removed_items = RemovedItems(self._get_persistent_property_value("removed_items"))
+        removed_items = self.__get_removed_items()
         data_item_uuids = {removed_data_item.uuid for removed_data_item in removed_items.data_items if removed_data_item.until == UNTIL_CLOSE}
         if data_item_uuids and (deleted_data_item_uuids := self.__storage_system.delete_removed_data_files(data_item_uuids)):
             removed_items.remove_data_items(deleted_data_item_uuids)
             try:
-                self.__set_removed_items(removed_items)
+                self.__removed_items_did_change()
             except OSError as e:
                 # the files are deleted, and a later close drops their items.
                 logging.getLogger("loader").warning(f"Unable to write the removed items of project {self.uuid} ({e}).")
 
-    def __set_removed_items(self, removed_items: RemovedItems) -> None:
+    def __get_removed_items(self) -> RemovedItems:
+        if self.__removed_items is None:
+            self.__removed_items = RemovedItems(self._get_persistent_property_value("removed_items"))
+        return self.__removed_items
+
+    # record a change to the removed items, and write them now unless a transaction is open.
+    def __removed_items_did_change(self) -> None:
+        self.__removed_items_changed = True
+        if self.__transaction_count == 0:
+            self.__write_removed_items()
+
+    def __write_removed_items(self) -> None:
         # write the removed items through the storage system, since the close deletes removed data items after the
         # document model clears the project's persistent object context.
-        value = removed_items.value
+        self.__removed_items_changed = False
+        value = self.__get_removed_items().value
         self._get_persistent_property("removed_items").set_value(value)
         if value is not None:
             self.property_changed("removed_items", value)
         else:
             self.clear_property("removed_items")
-
-    def __is_data_item_removed(self, data_item_uuid: uuid.UUID) -> bool:
-        # whether the project lists the data item as removed, read from the value without a copy, since every insert
-        # checks it.
-        value = self._get_persistent_property_value("removed_items")
-        items = value.get("items") if isinstance(value, dict) else None
-        return isinstance(items, list) and any(isinstance(item, dict) and (removed_data_item := _get_removed_data_item(item)) is not None and removed_data_item.uuid == data_item_uuid for item in items)
 
     def migrate_to_latest(self) -> None:
         self.__storage_system.migrate_to_latest()
